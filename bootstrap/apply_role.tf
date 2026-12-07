@@ -28,7 +28,10 @@ data "aws_iam_policy_document" "apply_trust" {
 
 data "aws_iam_policy_document" "apply" {
   # Everything the plan role can read, plus the write permissions below.
-  source_policy_documents = [data.aws_iam_policy_document.read_only.json]
+  source_policy_documents = [
+    data.aws_iam_policy_document.read_only.json,
+    data.aws_iam_policy_document.apply_app_install.json,
+  ]
 
   # The instance must be an allowed type and tagged ManagedBy at creation.
   statement {
@@ -140,3 +143,5 @@ resource "aws_iam_role_policy" "apply" {
   role   = aws_iam_role.apply.id
   policy = data.aws_iam_policy_document.apply.json
 }
+
+
