@@ -127,3 +127,20 @@ variable "extra_tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "app_profile" {
+  description = "Approved application to install after the VM is built. \"none\" = plain VM."
+  type        = string
+  default     = "none"
+
+  validation {
+    condition     = contains(["none", "postgres"], var.app_profile)
+    error_message = "app_profile must be one of: none, postgres."
+  }
+}
+
+variable "instance_profile_name" {
+  description = "Shared instance profile (created by bootstrap) that lets Session Manager reach the VM for the install."
+  type        = string
+  default     = "vm-governance-instance"
+}

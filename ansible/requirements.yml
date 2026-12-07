@@ -1,0 +1,7 @@
+# Collections the app_profile playbooks need.
+# Not pinned yet. Once a pipeline run works, pin each one with a version line
+# (copy the versions printed in the "Install Ansible" step log).
+collections:
+  - name: community.postgresql
+  - name: amazon.aws
+  - name: community.aws

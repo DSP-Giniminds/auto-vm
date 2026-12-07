@@ -87,3 +87,9 @@ variable "source_commit" {
   type        = string
   default     = "local"
 }
+
+variable "app_profile" {
+  description = "Approved application to install after the build (none, postgres)."
+  type        = string
+  default     = "none"
+}

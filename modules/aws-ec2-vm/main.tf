@@ -18,12 +18,14 @@ data "aws_ssm_parameter" "ami" {
 resource "aws_instance" "this" {
   #checkov:skip=CKV_AWS_126: detailed (1 minute) monitoring is a paid feature; basic monitoring is enough for this PoC
   #checkov:skip=CKV_AWS_135: t2.micro (allowed type) does not support EBS optimization, and t3 is optimized by default
-  #checkov:skip=CKV2_AWS_41: the VM needs no AWS API access, so no instance profile is attached (least privilege)
+  #checkov:skip=CKV2_AWS_41: a plain VM gets no instance profile (least privilege); one is attached only when an app_profile is installed
   ami                         = data.aws_ssm_parameter.ami.insecure_value
   instance_type               = var.instance_type
   subnet_id                   = var.subnet_id
   vpc_security_group_ids      = length(var.security_group_ids) > 0 ? var.security_group_ids : null
   associate_public_ip_address = var.assign_public_ip
+  # Only VMs that get an application installed need Session Manager access.
+  iam_instance_profile = var.app_profile != "none" ? var.instance_profile_name : null
 
   # IMDSv2 only: blocks the common SSRF-to-credentials path.
   metadata_options {
