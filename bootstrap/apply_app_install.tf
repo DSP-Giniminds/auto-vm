@@ -67,7 +67,7 @@ data "aws_iam_policy_document" "apply_app_install" {
 
   statement {
     sid       = "TransferBucketLocation"
-    actions   = ["s3:GetBucketLocation"]
+    actions   = ["s3:GetBucketLocation", "s3:ListBucket"]
     resources = [aws_s3_bucket.ansible.arn]
   }
 }
