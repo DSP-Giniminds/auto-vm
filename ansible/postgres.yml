@@ -1,0 +1,7 @@
+# app_profile "postgres": PostgreSQL 16, one database and one user, local access only.
+# Cloud-agnostic: nothing here depends on AWS. The pipeline supplies the connection.
+- name: Install the postgres app profile
+  hosts: all
+  become: true
+  roles:
+    - postgres

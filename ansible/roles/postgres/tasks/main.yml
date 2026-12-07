@@ -1,0 +1,52 @@
+# Tested by hand on Amazon Linux 2023. Safe to re-run (second run: changed=0).
+
+- name: Install PostgreSQL, the Python driver, and acl
+  ansible.builtin.dnf:
+    name:
+      - postgresql16-server
+      - postgresql16
+      - python3-psycopg2
+      - acl
+    state: present
+
+- name: Initialise the database cluster (once)
+  ansible.builtin.command: postgresql-setup --initdb
+  args:
+    creates: /var/lib/pgsql/data/PG_VERSION
+
+- name: Start PostgreSQL now and on every boot
+  ansible.builtin.service:
+    name: postgresql
+    state: started
+    enabled: true
+
+- name: Generate the app user's password on the VM (once, root-only)
+  ansible.builtin.shell: openssl rand -base64 18 | tr -d '/+=' > /root/.pg_appuser_password && chmod 600 /root/.pg_appuser_password
+  args:
+    creates: /root/.pg_appuser_password
+
+- name: Read the password
+  ansible.builtin.slurp:
+    src: /root/.pg_appuser_password
+  register: pgpass
+  no_log: true
+
+- name: Create the app user
+  community.postgresql.postgresql_user:
+    name: appuser
+    password: "{{ pgpass.content | b64decode | trim }}"
+  become_user: postgres
+  no_log: true
+
+- name: Create the database, owned by the app user
+  community.postgresql.postgresql_db:
+    name: appdb
+    owner: appuser
+  become_user: postgres
+
+- name: Allow password logins from the VM itself (127.0.0.1 and ::1)
+  ansible.builtin.replace:
+    path: /var/lib/pgsql/data/pg_hba.conf
+    regexp: '^(host\s+all\s+all\s+(?:127\.0\.0\.1/32|::1/128)\s+)ident$'
+    replace: '\1scram-sha-256'
+  notify: Reload PostgreSQL

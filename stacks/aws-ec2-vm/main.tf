@@ -12,6 +12,7 @@ module "vm" {
   subnet_id          = var.subnet_id
   security_group_ids = var.security_group_ids
   assign_public_ip   = var.assign_public_ip
+  app_profile        = var.app_profile
 
   # Pointer from the VM back to the approved change in Git.
   extra_tags = {
