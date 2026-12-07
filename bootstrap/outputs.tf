@@ -19,3 +19,13 @@ output "apply_role_arn" {
   description = "Value for the AWS_APPLY_ROLE_ARN repository variable."
   value       = aws_iam_role.apply.arn
 }
+
+output "ansible_bucket" {
+  description = "Value for the ANSIBLE_BUCKET repository variable."
+  value       = aws_s3_bucket.ansible.id
+}
+
+output "instance_profile_name" {
+  description = "Name of the shared instance profile (default of the module variable instance_profile_name)."
+  value       = aws_iam_instance_profile.instance.name
+}
