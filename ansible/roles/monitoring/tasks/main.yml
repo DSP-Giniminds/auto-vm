@@ -1,0 +1,97 @@
+# Prometheus node_exporter: CPU, memory, disk and network metrics at :9100/metrics.
+# Plain Linux with systemd (Amazon Linux, RHEL family, Ubuntu). Safe to re-run.
+
+- name: Check the CPU architecture (this role installs the amd64 build)
+  ansible.builtin.assert:
+    that: ansible_facts['architecture'] == 'x86_64'
+    fail_msg: "node_exporter role supports x86_64 only (found {{ ansible_facts['architecture'] }})"
+
+- name: Create the node_exporter group
+  ansible.builtin.group:
+    name: node_exporter
+    system: true
+
+- name: Create the node_exporter user (no login, no home)
+  ansible.builtin.user:
+    name: node_exporter
+    group: node_exporter
+    system: true
+    shell: /sbin/nologin
+    create_home: false
+
+- name: Download the release (checked against the pinned checksum)
+  ansible.builtin.get_url:
+    url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/node_exporter-{{ node_exporter_version }}.linux-amd64.tar.gz"
+    dest: "/tmp/node_exporter-{{ node_exporter_version }}.tar.gz"
+    checksum: "sha256:{{ node_exporter_sha256 }}"
+    mode: "0644"
+
+- name: Create the versioned install folder
+  ansible.builtin.file:
+    path: "/opt/node_exporter-{{ node_exporter_version }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Unpack the binary
+  ansible.builtin.unarchive:
+    src: "/tmp/node_exporter-{{ node_exporter_version }}.tar.gz"
+    dest: "/opt/node_exporter-{{ node_exporter_version }}"
+    remote_src: true
+    extra_opts: ["--strip-components=1"]
+    owner: root
+    group: root
+    creates: "/opt/node_exporter-{{ node_exporter_version }}/node_exporter"
+  notify: Restart node_exporter
+
+- name: Point /usr/local/bin/node_exporter at this version
+  ansible.builtin.file:
+    src: "/opt/node_exporter-{{ node_exporter_version }}/node_exporter"
+    dest: /usr/local/bin/node_exporter
+    state: link
+  notify: Restart node_exporter
+
+- name: Install the systemd service
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/node_exporter.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Prometheus node_exporter
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      User=node_exporter
+      Group=node_exporter
+      Type=simple
+      ExecStart=/usr/local/bin/node_exporter --web.listen-address=:{{ node_exporter_port }}
+      Restart=on-failure
+      NoNewPrivileges=true
+      ProtectSystem=strict
+      ProtectHome=true
+      PrivateTmp=true
+
+      [Install]
+      WantedBy=multi-user.target
+  notify: Restart node_exporter
+
+- name: Start node_exporter now and on every boot
+  ansible.builtin.systemd:
+    name: node_exporter
+    daemon_reload: true
+    enabled: true
+    state: started
+
+- name: Check that metrics are being served
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ node_exporter_port }}/metrics"
+    return_content: true
+  register: metrics
+  retries: 10
+  delay: 3
+  until: metrics.status == 200 and 'node_cpu_seconds_total' in metrics.content
+  changed_when: false

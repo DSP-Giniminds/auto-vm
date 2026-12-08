@@ -166,11 +166,12 @@ jobs:
           terraform -chdir=stacks/aws-ec2-vm output -json > outputs.json
 
       # ---------------------------------------------------------------
-      # app_profile: install an approved application on the new VM.
-      # Skipped for app_profile "none" (a plain VM). If the install fails,
-      # this job fails, so the run and the ticket report a failure.
+      # Post-build configuration, run by Ansible over Session Manager:
+      #   baseline.yml   EVERY VM: monitoring agent (node_exporter)
+      #   <profile>.yml  only when the request names an app_profile
+      # If either fails, this job fails, so the run and the ticket report a failure.
       # ---------------------------------------------------------------
-      - name: Read the app profile
+      - name: Read the request
         id: app
         env:
           REQUEST_FILE: ${{ needs.prepare.outputs.request_file }}
@@ -185,12 +186,10 @@ jobs:
           echo "app_profile: $profile"
 
       - uses: actions/setup-python@v5
-        if: steps.app.outputs.profile != 'none'
         with:
           python-version: "3.12"
 
       - name: Install Ansible and the Session Manager plugin
-        if: steps.app.outputs.profile != 'none'
         run: |
           pip install --quiet "ansible-core==${ANSIBLE_CORE_VERSION}" boto3 botocore
           ansible-galaxy collection install -r ansible/requirements.yml
@@ -198,10 +197,9 @@ jobs:
             https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb
           sudo dpkg -i "$RUNNER_TEMP/session-manager-plugin.deb"
         env:
-          ANSIBLE_CORE_VERSION: "2.17.*" # replace with the exact version from step 2.6
+          ANSIBLE_CORE_VERSION: "2.17.*"
 
       - name: Wait for the VM to register with Session Manager
-        if: steps.app.outputs.profile != 'none'
         env:
           INSTANCE_ID: ${{ steps.app.outputs.instance_id }}
         run: |
@@ -215,6 +213,20 @@ jobs:
           done
           echo "::error::$INSTANCE_ID did not come online in Session Manager within 5 minutes"
           exit 1
+
+      - name: Install the baseline (monitoring agent)
+        env:
+          INSTANCE_ID: ${{ steps.app.outputs.instance_id }}
+          AWS_REGION_NAME: ${{ vars.AWS_REGION }}
+          ANSIBLE_BUCKET: ${{ vars.ANSIBLE_BUCKET }}
+        run: |
+          ansible-playbook ansible/baseline.yml \
+            -i "$INSTANCE_ID," \
+            -e ansible_connection=community.aws.aws_ssm \
+            -e ansible_aws_ssm_region="$AWS_REGION_NAME" \
+            -e ansible_aws_ssm_bucket_name="$ANSIBLE_BUCKET" \
+            -e ansible_python_interpreter=/usr/bin/python3 \
+            2>&1 | tee ansible-baseline.log
 
       - name: Install the application
         if: steps.app.outputs.profile != 'none'
@@ -230,7 +242,7 @@ jobs:
             -e ansible_aws_ssm_region="$AWS_REGION_NAME" \
             -e ansible_aws_ssm_bucket_name="$ANSIBLE_BUCKET" \
             -e ansible_python_interpreter=/usr/bin/python3 \
-            2>&1 | tee ansible.log
+            2>&1 | tee ansible-app.log
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -239,7 +251,8 @@ jobs:
           path: |
             apply.log
             outputs.json
-            ansible.log
+            ansible-baseline.log
+            ansible-app.log
 
   report:
     needs: [prepare, apply]

@@ -1,0 +1,7 @@
+# Baseline for EVERY VM, whatever application it gets: monitoring (node_exporter).
+# Cloud-agnostic: nothing here depends on AWS. The pipeline supplies the connection.
+- name: Install the baseline (monitoring agent)
+  hosts: all
+  become: true
+  roles:
+    - monitoring
