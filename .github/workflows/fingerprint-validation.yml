@@ -1,0 +1,238 @@
+name: fingerprint-validation
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  TF_VERSION: "1.17.2"
+
+jobs:
+  fingerprint-validation:
+
+    if: >-
+      github.event.pull_request.head.repo.full_name ==
+      github.repository &&
+      github.head_ref ==
+      'feature/parent-request-provisioning'
+
+    runs-on: ubuntu-latest
+
+    timeout-minutes: 15
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run fingerprint unit tests
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 \
+          python3 -m unittest discover -s tests -v
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Configure read-only AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          role-session-name: fingerprint-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Prepare isolated test request
+        id: request
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REQUEST_ID="FP-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          TEST_DIR="$(mktemp -d)"
+
+          echo "request_id=$REQUEST_ID" >> "$GITHUB_OUTPUT"
+          echo "test_dir=$TEST_DIR" >> "$GITHUB_OUTPUT"
+
+          python3 - "$REQUEST_ID" "$TEST_DIR" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          request_id = sys.argv[1]
+          test_dir = Path(sys.argv[2])
+
+          request = {
+              "request_id": request_id,
+              "target": "aws-ec2",
+              "vm_name": "fingerprint-validation-test",
+              "requester": "fingerprint-validation",
+              "environment": "dev",
+              "instance_type": "t3.micro",
+              "os": "amazon-linux-2023",
+              "root_volume_gb": 20,
+              "justification": "Read-only fingerprint validation",
+              "app_profile": "none"
+          }
+
+          (test_dir / "request.json").write_text(
+              json.dumps(request, indent=2)
+          )
+
+          request["root_volume_gb"] = 50
+
+          (test_dir / "changed-request.json").write_text(
+              json.dumps(request, indent=2)
+          )
+          PY
+
+      - name: Initialize isolated Terraform state
+        uses: ./.github/actions/terraform-init
+        with:
+          request-id: ${{ steps.request.outputs.request_id }}
+          bucket: ${{ vars.STATE_BUCKET }}
+          region: ${{ vars.AWS_REGION }}
+
+      - name: Generate actual Terraform plans
+        shell: bash
+        env:
+          TEST_DIR: ${{ steps.request.outputs.test_dir }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+
+          generate_plan() {
+            local request_file="$1"
+            local source_commit="$2"
+            local plan_name="$3"
+
+            terraform -chdir=stacks/aws-ec2-vm plan \
+              -input=false \
+              -no-color \
+              -lock=false \
+              -var-file="$request_file" \
+              -var="aws_region=$AWS_REGION" \
+              -var="source_repo=$GITHUB_REPOSITORY" \
+              -var="source_pr=$PR_NUMBER" \
+              -var="source_commit=$source_commit" \
+              -out="$TEST_DIR/$plan_name.tfplan" \
+              > "$TEST_DIR/$plan_name.log"
+
+            terraform -chdir=stacks/aws-ec2-vm show \
+              -json "$TEST_DIR/$plan_name.tfplan" \
+              > "$TEST_DIR/$plan_name.json"
+          }
+
+          generate_plan \
+            "$TEST_DIR/request.json" \
+            "pending-merge" \
+            "original"
+
+          generate_plan \
+            "$TEST_DIR/request.json" \
+            "$GITHUB_SHA" \
+            "synchronized"
+
+          generate_plan \
+            "$TEST_DIR/changed-request.json" \
+            "$GITHUB_SHA" \
+            "modified"
+
+          echo "Three Terraform plans generated successfully."
+
+      - name: Generate fingerprints
+        shell: bash
+        env:
+          TEST_DIR: ${{ steps.request.outputs.test_dir }}
+        run: |
+          set -euo pipefail
+
+          python3 scripts/plan_fingerprint.py \
+            --request-file "$TEST_DIR/request.json" \
+            --plan-file "$TEST_DIR/original.json" \
+            --source-commit pending-merge \
+            --output "$TEST_DIR/original-fingerprint.json"
+
+          python3 scripts/plan_fingerprint.py \
+            --request-file "$TEST_DIR/request.json" \
+            --plan-file "$TEST_DIR/synchronized.json" \
+            --source-commit "$GITHUB_SHA" \
+            --output "$TEST_DIR/synchronized-fingerprint.json"
+
+          python3 scripts/plan_fingerprint.py \
+            --request-file "$TEST_DIR/changed-request.json" \
+            --plan-file "$TEST_DIR/modified.json" \
+            --source-commit "$GITHUB_SHA" \
+            --output "$TEST_DIR/modified-fingerprint.json"
+
+      - name: Verify fingerprint comparison
+        shell: bash
+        env:
+          TEST_DIR: ${{ steps.request.outputs.test_dir }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          directory = Path(os.environ["TEST_DIR"])
+
+          def load(name):
+              return json.loads(
+                  (directory / name).read_text()
+              )
+
+          original = load("original-fingerprint.json")
+          synchronized = load("synchronized-fingerprint.json")
+          modified = load("modified-fingerprint.json")
+
+          checks = {
+              "Unchanged request fingerprint":
+                  original["request_sha256"] ==
+                  synchronized["request_sha256"],
+
+              "SourceCommit normalization":
+                  original["plan_sha256"] ==
+                  synchronized["plan_sha256"],
+
+              "Modified request detection":
+                  original["request_sha256"] !=
+                  modified["request_sha256"],
+
+              "Modified infrastructure detection":
+                  original["plan_sha256"] !=
+                  modified["plan_sha256"],
+          }
+
+          for name, passed in checks.items():
+              print(f"{name}: {'PASS' if passed else 'FAIL'}")
+
+          if not all(checks.values()):
+              raise SystemExit("Fingerprint validation failed")
+
+          print("All real-plan fingerprint checks passed.")
+          PY
+
+      - name: Cleanup temporary test files
+        if: always()
+        shell: bash
+        env:
+          TEST_DIR: ${{ steps.request.outputs.test_dir }}
+        run: |
+          if [[ -n "$TEST_DIR" && "$TEST_DIR" == /tmp/* ]]; then
+            rm -rf -- "$TEST_DIR"
+          fi
