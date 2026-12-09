@@ -238,9 +238,7 @@ jobs:
               exit 1
               ;;
 
-          esac
-
-
+          
           esac
 
       - uses: actions/checkout@v4
