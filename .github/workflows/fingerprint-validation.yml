@@ -227,6 +227,96 @@ jobs:
           print("All real-plan fingerprint checks passed.")
           PY
 
+      - name: Diagnose normalized plan differences
+        if: failure()
+        shell: bash
+        env:
+          TEST_DIR: ${{ steps.request.outputs.test_dir }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+
+          from plan_fingerprint import normalize_plan
+
+          directory = Path(os.environ["TEST_DIR"])
+
+          original_path = directory / "original.json"
+          synchronized_path = directory / "synchronized.json"
+
+          if not original_path.exists() or not synchronized_path.exists():
+              print("Plan files unavailable for comparison.")
+              sys.exit(0)
+
+          original = json.loads(original_path.read_text())
+          synchronized = json.loads(synchronized_path.read_text())
+
+          original = normalize_plan(
+              original,
+              "pending-merge"
+          )
+
+          synchronized = normalize_plan(
+              synchronized,
+              os.environ["GITHUB_SHA"]
+          )
+
+          differences = []
+
+          def compare(a, b, path="$"):
+              if type(a) != type(b):
+                  differences.append((path, "TYPE_MISMATCH"))
+                  return
+
+              if isinstance(a, dict):
+                  for key in sorted(set(a) | set(b)):
+                      child = f"{path}.{key}"
+
+                      if key not in a:
+                          differences.append(
+                              (child, "ONLY_IN_SYNCHRONIZED")
+                          )
+                      elif key not in b:
+                          differences.append(
+                              (child, "ONLY_IN_ORIGINAL")
+                          )
+                      else:
+                          compare(a[key], b[key], child)
+
+              elif isinstance(a, list):
+                  if len(a) != len(b):
+                      differences.append(
+                          (path, "LIST_LENGTH_MISMATCH")
+                      )
+
+                  for index, (x, y) in enumerate(zip(a, b)):
+                      compare(x, y, f"{path}[{index}]")
+
+              elif a != b:
+                  differences.append((path, "VALUE_MISMATCH"))
+
+          compare(original, synchronized)
+
+          print("===== NORMALIZED PLAN DIFFERENCES =====")
+
+          for path, reason in differences[:200]:
+              print(f"{path}: {reason}")
+
+          print("Total differing fields:", len(differences))
+
+          if len(differences) > 200:
+              print("Additional differences omitted.")
+
+          print("Diagnostic comparison completed.")
+          PY
+
+
       - name: Cleanup temporary test files
         if: always()
         shell: bash
