@@ -116,6 +116,119 @@ jobs:
           terraform -chdir=stacks/aws-ec2-vm show -no-color tfplan > plan.txt
           head -c 60000 plan.txt >> "$GITHUB_STEP_SUMMARY"
 
+      # Generate post-merge approval fingerprints.
+      # Observation mode: existing deployment behavior is preserved.
+      - name: Generate post-merge approval fingerprints
+        id: fingerprint
+        continue-on-error: true
+        env:
+          REQUEST_ID: ${{ needs.prepare.outputs.request_id }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+        run: |
+          set -euo pipefail
+
+          umask 077
+
+          TEST_DIR="$(mktemp -d "$RUNNER_TEMP/apply-fingerprint.XXXXXX")"
+
+          echo "test_dir=$TEST_DIR" >> "$GITHUB_OUTPUT"
+
+          PLAN_JSON="$TEST_DIR/terraform-plan.json"
+
+          trap 'rm -f -- "$PLAN_JSON"' EXIT
+
+          terraform -chdir=stacks/aws-ec2-vm show \
+            -json tfplan > "$PLAN_JSON"
+
+          python3 scripts/plan_fingerprint.py \
+            --request-file "$GITHUB_WORKSPACE/$REQUEST_FILE" \
+            --plan-file "$PLAN_JSON" \
+            --source-commit "$GITHUB_SHA" \
+            --output "$TEST_DIR/plan-fingerprint.json"
+
+          python3 - "$TEST_DIR" <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          directory = Path(sys.argv[1])
+
+          fingerprint = json.loads(
+              (directory / "plan-fingerprint.json").read_text()
+          )
+
+          if fingerprint["request_id"] != os.environ["REQUEST_ID"]:
+              raise ValueError("Request ID mismatch")
+
+          for field in ("request_sha256", "plan_sha256"):
+              if not re.fullmatch(r"[0-9a-f]{64}", fingerprint[field]):
+                  raise ValueError(f"Invalid fingerprint: {field}")
+
+          evidence = {
+              **fingerprint,
+              "evidence_version": "1",
+              "scope": "request",
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "workflow": "request-apply",
+              "run_id": os.environ["GITHUB_RUN_ID"],
+              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+              "pr_number": os.environ["PR_NUMBER"],
+              "checkout_sha": os.environ["GITHUB_SHA"],
+              "request_file": os.environ["REQUEST_FILE"],
+              "event_name": os.environ["GITHUB_EVENT_NAME"],
+          }
+
+          (directory / "apply-evidence.json").write_text(
+              json.dumps(evidence, indent=2) + "\n",
+              encoding="utf-8"
+          )
+
+          print("Post-merge approval fingerprint generated successfully.")
+          print("Mode: observation")
+          PY
+
+      - name: Publish post-merge approval evidence
+        id: publish_fingerprint
+        if: steps.fingerprint.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: apply-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.fingerprint.outputs.test_dir }}/apply-evidence.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Report post-merge fingerprint status
+        if: always()
+        env:
+          FINGERPRINT_STATUS: ${{ steps.fingerprint.outcome }}
+          PUBLISH_STATUS: ${{ steps.publish_fingerprint.outcome }}
+        run: |
+          {
+            echo "## Post-merge approval fingerprint"
+            echo
+            echo "- Mode: observation"
+            echo "- Fingerprint generation: $FINGERPRINT_STATUS"
+            echo "- Evidence publication: $PUBLISH_STATUS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$FINGERPRINT_STATUS" != "success" ] || \
+             [ "$PUBLISH_STATUS" != "success" ]; then
+            echo "::warning::Post-merge approval evidence unavailable."
+          fi
+
+      - name: Cleanup fingerprint temporary files
+        if: always()
+        env:
+          TEST_DIR: ${{ steps.fingerprint.outputs.test_dir }}
+        run: |
+          if [[ -n "$TEST_DIR" && "$TEST_DIR" == "$RUNNER_TEMP"/apply-fingerprint.* ]]; then
+            rm -rf -- "$TEST_DIR"
+          fi
+
+
       # The saved plan is what the approver releases. Apply uses it unchanged.
       - uses: actions/upload-artifact@v4
         if: always()
