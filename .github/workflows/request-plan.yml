@@ -459,7 +459,65 @@ jobs:
           path: ${{ steps.planning.outputs.test_dir }}/approval-evidence.json
           if-no-files-found: error
           retention-days: 7
+      - name: Publish machine-readable approval evidence
+        id: publish_api_evidence
+        if: steps.planning.outputs.mode == 'request' && steps.fingerprint.outcome == 'success'
+        env:
+          TEST_DIR: ${{ steps.planning.outputs.test_dir }}
+        run: |
+          set -euo pipefail
 
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          directory = Path(os.environ["TEST_DIR"])
+
+          evidence = json.loads(
+              (directory / "approval-evidence.json").read_text()
+          )
+
+          payload = {
+              "name": "vm-approval-evidence",
+              "head_sha": os.environ["PR_HEAD_SHA"],
+              "status": "completed",
+              "conclusion": "success",
+              "external_id": (
+                  os.environ["GITHUB_RUN_ID"]
+                  + ":"
+                  + os.environ["GITHUB_RUN_ATTEMPT"]
+              ),
+              "details_url": (
+                  os.environ["GITHUB_SERVER_URL"]
+                  + "/"
+                  + os.environ["GITHUB_REPOSITORY"]
+                  + "/actions/runs/"
+                  + os.environ["GITHUB_RUN_ID"]
+              ),
+              "output": {
+                  "title": "VM approval fingerprint evidence",
+                  "summary": json.dumps(
+                      evidence,
+                      sort_keys=True,
+                      separators=(",", ":")
+                  )
+              }
+          }
+
+          (directory / "check-payload.json").write_text(
+              json.dumps(payload),
+              encoding="utf-8"
+          )
+          PY
+
+          gh api \
+            --method POST \
+            "repos/$GITHUB_REPOSITORY/check-runs" \
+            --input "$TEST_DIR/check-payload.json" \
+            --jq '{id: .id, name: .name, status: .status}'
+
+          echo "Approval evidence published successfully."
       # ---------------------------------------------------
       # Framework-specific test summary.
       # ---------------------------------------------------
