@@ -161,7 +161,22 @@ def normalize_plan(plan, expected_commit):
 
     normalize_module(root_module, expected_commit)
 
+    
+    # Canonicalize Terraform relevant attribute ordering.
+    # Preserve all entries for approval verification.
+    if "relevant_attributes" in normalized:
+        attributes = normalized["relevant_attributes"]
+
+        if not isinstance(attributes, list):
+            raise ValueError("Invalid relevant_attributes format")
+
+        normalized["relevant_attributes"] = sorted(
+            attributes,
+            key=canonical_json
+        )
+
     return normalized
+
 
 
 def plan_fingerprint(plan, expected_commit):
