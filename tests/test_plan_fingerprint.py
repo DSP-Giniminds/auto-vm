@@ -1,3 +1,4 @@
+
 import copy
 import sys
 import unittest
@@ -95,6 +96,24 @@ def change_values(plan, key, value):
     plan["planned_values"]["root_module"]["child_modules"][0][
         "resources"
     ][0]["values"][key] = copy.deepcopy(value)
+
+
+def sample_relevant_attributes():
+
+    return [
+        {
+            "resource": "module.vm.data.aws_ssm_parameter.ami",
+            "attribute": ["value"],
+        },
+        {
+            "resource": "module.vm.aws_instance.this",
+            "attribute": ["instance_type"],
+        },
+        {
+            "resource": "module.vm.aws_instance.this",
+            "attribute": ["root_block_device", 0, "volume_size"],
+        },
+    ]
 
 
 class FingerprintTests(unittest.TestCase):
@@ -310,6 +329,66 @@ class FingerprintTests(unittest.TestCase):
                 changed,
                 "pending-merge",
             )
+
+    # Regression tests for relevant_attributes normalization.
+
+    def test_relevant_attributes_order_independent(self):
+
+        first = sample_plan()
+        first["relevant_attributes"] = sample_relevant_attributes()
+
+        second = copy.deepcopy(first)
+        second["relevant_attributes"].reverse()
+
+        self.assertEqual(
+            plan_fingerprint(first, "pending-merge"),
+            plan_fingerprint(second, "pending-merge"),
+        )
+
+    def test_relevant_attribute_modified(self):
+
+        first = sample_plan()
+        first["relevant_attributes"] = sample_relevant_attributes()
+
+        second = copy.deepcopy(first)
+
+        second["relevant_attributes"][0]["attribute"] = [
+            "version"
+        ]
+
+        self.assertNotEqual(
+            plan_fingerprint(first, "pending-merge"),
+            plan_fingerprint(second, "pending-merge"),
+        )
+
+    def test_relevant_attribute_removed(self):
+
+        first = sample_plan()
+        first["relevant_attributes"] = sample_relevant_attributes()
+
+        second = copy.deepcopy(first)
+        second["relevant_attributes"].pop()
+
+        self.assertNotEqual(
+            plan_fingerprint(first, "pending-merge"),
+            plan_fingerprint(second, "pending-merge"),
+        )
+
+    def test_invalid_relevant_attributes_rejected(self):
+
+        for invalid_value in ({}, "invalid", None, 123):
+
+            with self.subTest(value=invalid_value):
+
+                changed = sample_plan()
+                changed["relevant_attributes"] = invalid_value
+
+                with self.assertRaises(ValueError):
+
+                    plan_fingerprint(
+                        changed,
+                        "pending-merge",
+                    )
 
 
 if __name__ == "__main__":
