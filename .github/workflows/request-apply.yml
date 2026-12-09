@@ -199,6 +199,87 @@ jobs:
           path: ${{ steps.fingerprint.outputs.test_dir }}/apply-evidence.json
           if-no-files-found: error
           retention-days: 7
+      
+      # ---------------------------------------------------
+      # Publish machine-readable evidence for ServiceNow.
+      # No ZIP download is required by ServiceNow.
+      # ---------------------------------------------------
+
+      - name: Publish post-merge machine-readable evidence
+        id: publish_api_evidence
+        if: steps.fingerprint.outcome == 'success'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TEST_DIR: ${{ steps.fingerprint.outputs.test_dir }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          directory = Path(os.environ["TEST_DIR"])
+
+          evidence = json.loads(
+              (directory / "apply-evidence.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+
+          if evidence["checkout_sha"] != os.environ["GITHUB_SHA"]:
+              raise ValueError("Merge commit mismatch")
+
+          if evidence["workflow"] != "request-apply":
+              raise ValueError("Workflow identity mismatch")
+
+          if evidence["run_id"] != os.environ["GITHUB_RUN_ID"]:
+              raise ValueError("Workflow run mismatch")
+
+          if evidence["run_attempt"] != os.environ["GITHUB_RUN_ATTEMPT"]:
+              raise ValueError("Workflow attempt mismatch")
+
+          payload = {
+              "name": "vm-apply-evidence",
+              "head_sha": os.environ["GITHUB_SHA"],
+              "status": "completed",
+              "conclusion": "success",
+              "external_id": (
+                  os.environ["GITHUB_RUN_ID"]
+                  + ":"
+                  + os.environ["GITHUB_RUN_ATTEMPT"]
+              ),
+              "details_url": (
+                  os.environ["GITHUB_SERVER_URL"]
+                  + "/"
+                  + os.environ["GITHUB_REPOSITORY"]
+                  + "/actions/runs/"
+                  + os.environ["GITHUB_RUN_ID"]
+              ),
+              "output": {
+                  "title": "VM post-merge approval evidence",
+                  "summary": json.dumps(
+                      evidence,
+                      sort_keys=True,
+                      separators=(",", ":")
+                  )
+              }
+          }
+
+          (directory / "apply-check-payload.json").write_text(
+              json.dumps(payload),
+              encoding="utf-8"
+          )
+          PY
+
+          gh api \
+            --method POST \
+            "repos/$GITHUB_REPOSITORY/check-runs" \
+            --input "$TEST_DIR/apply-check-payload.json" \
+            --jq '{id: .id, name: .name, status: .status}'
+
+          echo "Post-merge approval evidence published successfully."
+    
 
       - name: Report post-merge fingerprint status
         if: always()
