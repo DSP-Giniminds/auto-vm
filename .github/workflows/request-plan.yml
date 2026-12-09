@@ -493,12 +493,15 @@ jobs:
       # Existing request reporting.
       # ---------------------------------------------------
 
-      - name: Report request fingerprint status
+            - name: Report request fingerprint status
         if: always() && steps.planning.outputs.mode == 'request'
         env:
           FINGERPRINT_STATUS: ${{ steps.fingerprint.outcome }}
           PUBLISH_STATUS: ${{ steps.publish_fingerprint.outcome }}
+          TEST_DIR: ${{ steps.planning.outputs.test_dir }}
         run: |
+          set -euo pipefail
+
           {
             echo "## Request approval fingerprint"
             echo
@@ -507,13 +510,45 @@ jobs:
             echo "- Evidence publication: $PUBLISH_STATUS"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ "$FINGERPRINT_STATUS" != "success" ] || \
-             [ "$PUBLISH_STATUS" != "success" ]; then
-
-            echo "::warning::Approval evidence unavailable. Not eligible for automatic parent-approved deployment."
-
+          if [ "$FINGERPRINT_STATUS" != "success" ]; then
+            echo "::warning::Approval fingerprint unavailable."
+            exit 0
           fi
 
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          evidence_file = (
+              Path(os.environ["TEST_DIR"])
+              / "approval-evidence.json"
+          )
+
+          evidence = json.loads(
+              evidence_file.read_text(encoding="utf-8")
+          )
+
+          with open(
+              os.environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8"
+          ) as summary:
+
+              summary.write(
+                  "\n### Approval evidence\n\n"
+              )
+
+              summary.write("```json\n")
+
+              summary.write(
+                  json.dumps(evidence, indent=2)
+              )
+
+              summary.write("\n```\n")
+
+          print("Approval evidence summary generated.")
+          PY
       - name: Post the plan on the PR
         if: steps.planning.outputs.mode == 'request'
         run: |
