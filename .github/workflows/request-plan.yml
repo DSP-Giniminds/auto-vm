@@ -206,9 +206,12 @@ jobs:
 
     steps:
 
+
       - name: Verify planning scope
         run: |
           set -euo pipefail
+
+          echo "Detected request scope: $REQUEST_SCOPE"
 
           if [ "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
             echo "::error::External PRs are not authorized for AWS-backed planning"
@@ -221,14 +224,22 @@ jobs:
               echo "Actual VM request planning"
               ;;
 
-            framework)
+            infra)
               echo "Isolated framework planning"
               ;;
 
-            *)
-              echo "::error::Unsupported request scope"
+            none)
+              echo "::error::No changes detected for planning"
               exit 1
               ;;
+
+            *)
+              echo "::error::Unsupported request scope: $REQUEST_SCOPE"
+              exit 1
+              ;;
+
+          esac
+
 
           esac
 
