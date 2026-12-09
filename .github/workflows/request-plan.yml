@@ -181,7 +181,6 @@ jobs:
 
 
   plan:
-
     needs: validate
 
     runs-on: ubuntu-latest
@@ -205,7 +204,6 @@ jobs:
       HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
 
     steps:
-
 
       - name: Verify planning scope
         run: |
@@ -238,7 +236,6 @@ jobs:
               exit 1
               ;;
 
-          
           esac
 
       - uses: actions/checkout@v4
@@ -249,8 +246,7 @@ jobs:
           terraform_wrapper: false
 
       # ---------------------------------------------------
-      # Prepare either the actual VM request or a temporary
-      # isolated framework test request.
+      # Prepare actual request or isolated framework test.
       # ---------------------------------------------------
 
       - name: Prepare planning configuration
@@ -342,7 +338,7 @@ jobs:
           region: ${{ vars.AWS_REGION }}
 
       # ---------------------------------------------------
-      # Both request and framework PRs execute a real plan.
+      # Execute a real Terraform plan.
       # No Terraform apply or destroy is executed.
       # ---------------------------------------------------
 
@@ -372,11 +368,9 @@ jobs:
           echo "Terraform plan completed successfully."
 
       # ---------------------------------------------------
-      # Fingerprint validation.
-      #
+      # Generate approval fingerprints.
       # Framework tests must pass.
-      # Actual request fingerprints remain in observation
-      # mode until the approval coordinator is integrated.
+      # Request fingerprints remain in observation mode.
       # ---------------------------------------------------
 
       - name: Generate approval fingerprints
@@ -451,8 +445,9 @@ jobs:
               print("Request approval evidence generated.")
           PY
 
-      # Publish evidence only for actual VM requests.
-      # Framework plans must never authorize deployment.
+      # ---------------------------------------------------
+      # Retain approval evidence artifacts for auditing.
+      # ---------------------------------------------------
 
       - name: Publish approval fingerprint evidence
         id: publish_fingerprint
@@ -490,10 +485,10 @@ jobs:
           echo "Framework Terraform plan: PASS"
 
       # ---------------------------------------------------
-      # Existing request reporting.
+      # Request fingerprint summary.
       # ---------------------------------------------------
 
-            - name: Report request fingerprint status
+      - name: Report request fingerprint status
         if: always() && steps.planning.outputs.mode == 'request'
         env:
           FINGERPRINT_STATUS: ${{ steps.fingerprint.outcome }}
@@ -549,6 +544,11 @@ jobs:
 
           print("Approval evidence summary generated.")
           PY
+
+      # ---------------------------------------------------
+      # Existing PR reporting.
+      # ---------------------------------------------------
+
       - name: Post the plan on the PR
         if: steps.planning.outputs.mode == 'request'
         run: |
@@ -572,6 +572,10 @@ jobs:
 
           bash scripts/post_comment.sh \
             "$PR_NUMBER" plan comment.md
+
+      # ---------------------------------------------------
+      # Cleanup temporary files.
+      # ---------------------------------------------------
 
       - name: Cleanup temporary planning files
         if: always()
