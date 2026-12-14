@@ -444,6 +444,26 @@ jobs:
               )
 
               print("Request approval evidence generated.")
+                            import hashlib
+
+              canonical = json.dumps(
+                  evidence,
+                  sort_keys=True,
+                  separators=(",", ":")
+              )
+
+              digest = hashlib.sha256(
+                  canonical.encode("utf-8")
+              ).hexdigest()
+
+              with open(
+                  os.environ["GITHUB_OUTPUT"],
+                  "a",
+                  encoding="utf-8"
+              ) as output:
+                  output.write(
+                      f"evidence_digest={digest}\n"
+                  )
           PY
 
       # ---------------------------------------------------
@@ -453,10 +473,9 @@ jobs:
       - name: Publish approval fingerprint evidence
         id: publish_fingerprint
         if: steps.planning.outputs.mode == 'request' && steps.fingerprint.outcome == 'success'
-        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: approval-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          name: approval-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.fingerprint.outputs.evidence_digest }}
           path: ${{ steps.planning.outputs.test_dir }}/approval-evidence.json
           if-no-files-found: error
           retention-days: 7
