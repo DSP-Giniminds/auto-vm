@@ -193,10 +193,9 @@ jobs:
       - name: Publish post-merge approval evidence
         id: publish_fingerprint
         if: steps.fingerprint.outcome == 'success'
-        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: apply-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          name: apply-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ steps.fingerprint.outputs.evidence_digest }}
           path: ${{ steps.fingerprint.outputs.test_dir }}/apply-evidence.json
           if-no-files-found: error
           retention-days: 7
