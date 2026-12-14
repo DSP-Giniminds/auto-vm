@@ -82,6 +82,7 @@ jobs:
     permissions:
       id-token: write
       contents: read
+      checks: write
     env:
       REQUEST_FILE: ${{ needs.prepare.outputs.request_file }}
     steps:
