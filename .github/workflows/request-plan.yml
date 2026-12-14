@@ -1,7 +1,10 @@
+
 name: request-plan
 
-# Runs on every pull request, with no path filter, so its checks can be made
-# "required" without blocking unrelated PRs. It never creates anything.
+# Validate every PR.
+# Request PRs use their actual request-specific state.
+# Framework PRs use an isolated read-only test plan.
+
 on:
   pull_request:
     types: [opened, synchronize, reopened]
@@ -14,7 +17,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TF_VERSION: "1.17.2" # keep equal to required_version in the .tf files
+  TF_VERSION: "1.17.2"
   TF_IN_AUTOMATION: "1"
 
 defaults:
@@ -22,18 +25,24 @@ defaults:
     shell: bash
 
 jobs:
+
   validate:
     runs-on: ubuntu-latest
+
     permissions:
       contents: read
       pull-requests: write
+
     outputs:
       scope: ${{ steps.detect.outputs.scope }}
       request_file: ${{ steps.detect.outputs.request_file }}
       request_id: ${{ steps.detect.outputs.request_id }}
+
     env:
       GITHUB_TOKEN: ${{ github.token }}
+
     steps:
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -42,14 +51,13 @@ jobs:
         with:
           terraform_version: ${{ env.TF_VERSION }}
 
-      # One request per PR, never mixed with modules, stacks or workflows, and the
-      # request file itself must be complete. Problems are copied to validation.md so they can be posted on the PR.
       - name: Detect what this PR changes
         id: detect
         run: |
           python3 scripts/detect_request.py \
             --base "${{ github.event.pull_request.base.sha }}" \
-            --head "${{ github.event.pull_request.head.sha }}" 2>&1 | tee -a validation.md
+            --head "${{ github.event.pull_request.head.sha }}" \
+            2>&1 | tee -a validation.md
 
       - name: terraform fmt
         run: terraform fmt -check -recursive -no-color
@@ -57,37 +65,53 @@ jobs:
       - name: terraform validate
         run: |
           for dir in bootstrap modules/aws-ec2-vm stacks/aws-ec2-vm; do
-            terraform -chdir="$dir" init -backend=false -input=false -no-color
+            terraform -chdir="$dir" init \
+              -backend=false \
+              -input=false \
+              -no-color
+
             terraform -chdir="$dir" validate -no-color
           done
 
       - name: Tell the PR why the request was rejected
         if: failure()
         run: |
-          # validation.md only has content when detect or validate found problems.
           if [ -s validation.md ]; then
-            { echo "Fix these and push again:"; echo; cat validation.md; } > problems.md
-            python3 scripts/build_comment.py problem --title "Request rejected" --text-file problems.md > comment.md
-            bash scripts/post_comment.sh "${{ github.event.pull_request.number }}" validation comment.md
+            {
+              echo "Fix these and push again:"
+              echo
+              cat validation.md
+            } > problems.md
+
+            python3 scripts/build_comment.py problem \
+              --title "Request rejected" \
+              --text-file problems.md > comment.md
+
+            bash scripts/post_comment.sh \
+              "${{ github.event.pull_request.number }}" \
+              validation comment.md
           fi
+
 
   security:
     runs-on: ubuntu-latest
+
     permissions:
       contents: read
-      security-events: write # upload SARIF to code scanning
+      security-events: write
+
     env:
       TFLINT_VERSION: v0.53.0
       CHECKOV_VERSION: "3.2.334"
       GITLEAKS_VERSION: "8.21.2"
-      GITHUB_TOKEN: ${{ github.token }} # lets tflint --init download the AWS ruleset without rate limits
+      GITHUB_TOKEN: ${{ github.token }}
+
     steps:
+
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # gitleaks scans the PR's commits
+          fetch-depth: 0
 
-      # tflint with the AWS ruleset (plugin version is pinned in .tflint.hcl).
-      # Errors fail the job; warnings are shown only.
       - uses: terraform-linters/setup-tflint@v4
         with:
           tflint_version: ${{ env.TFLINT_VERSION }}
@@ -95,15 +119,17 @@ jobs:
       - name: tflint
         run: |
           tflint --init
+
           for dir in modules stacks bootstrap; do
             echo "::group::tflint $dir"
-            tflint --chdir="$dir" --recursive --minimum-failure-severity=error
+
+            tflint --chdir="$dir" \
+              --recursive \
+              --minimum-failure-severity=error
+
             echo "::endgroup::"
           done
 
-      # Checkov (open source) cannot filter by severity without a paid API key, so
-      # every finding fails the job. Accepted risks are skipped inline in the .tf
-      # files with "#checkov:skip=<id>: <reason>".
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -111,9 +137,17 @@ jobs:
       - name: Checkov
         run: |
           pip install --quiet "checkov==${CHECKOV_VERSION}"
+
           mkdir checkov-results
-          checkov -d modules -d stacks -d bootstrap --framework terraform \
-            -o cli -o sarif --output-file-path console,checkov-results/results_sarif.sarif
+
+          checkov \
+            -d modules \
+            -d stacks \
+            -d bootstrap \
+            --framework terraform \
+            -o cli \
+            -o sarif \
+            --output-file-path console,checkov-results/results_sarif.sarif
 
       - name: Upload Checkov results
         if: always() && hashFiles('checkov-results/results_sarif.sarif') != ''
@@ -122,17 +156,21 @@ jobs:
           sarif_file: checkov-results/results_sarif.sarif
           category: checkov
 
-      # gitleaks on the commits of this PR only. Any finding fails the job.
       - name: Install gitleaks
         run: |
-          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+          curl -sSfL \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
             | tar -xz -C "$RUNNER_TEMP" gitleaks
 
       - name: gitleaks
         run: |
-          "$RUNNER_TEMP/gitleaks" detect --source . --redact --no-banner \
+          "$RUNNER_TEMP/gitleaks" detect \
+            --source . \
+            --redact \
+            --no-banner \
             --log-opts "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" \
-            --report-format sarif --report-path gitleaks.sarif
+            --report-format sarif \
+            --report-path gitleaks.sarif
 
       - name: Upload gitleaks results
         if: always() && hashFiles('gitleaks.sarif') != ''
@@ -144,17 +182,62 @@ jobs:
 
   plan:
     needs: validate
-    if: needs.validate.outputs.scope == 'request'
+
     runs-on: ubuntu-latest
+
+    timeout-minutes: 15
+
     permissions:
-      id-token: write # OIDC token for the read-only plan role
+      id-token: write
       contents: read
       pull-requests: write
+
     env:
       GITHUB_TOKEN: ${{ github.token }}
+      REQUEST_SCOPE: ${{ needs.validate.outputs.scope }}
       REQUEST_FILE: ${{ needs.validate.outputs.request_file }}
+      REQUEST_ID: ${{ needs.validate.outputs.request_id }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      AWS_REGION_NAME: ${{ vars.AWS_REGION }}
+      HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+
     steps:
+
+      - name: Verify planning scope
+        run: |
+          set -euo pipefail
+
+          echo "Detected request scope: $REQUEST_SCOPE"
+
+          if [ "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
+            echo "::error::External PRs are not authorized for AWS-backed planning"
+            exit 1
+          fi
+
+          case "$REQUEST_SCOPE" in
+
+            request)
+              echo "Actual VM request planning"
+              ;;
+
+            infra)
+              echo "Isolated framework planning"
+              ;;
+
+            none)
+              echo "::error::No changes detected for planning"
+              exit 1
+              ;;
+
+            *)
+              echo "::error::Unsupported request scope: $REQUEST_SCOPE"
+              exit 1
+              ;;
+
+          esac
+
       - uses: actions/checkout@v4
 
       - uses: hashicorp/setup-terraform@v3
@@ -162,37 +245,403 @@ jobs:
           terraform_version: ${{ env.TF_VERSION }}
           terraform_wrapper: false
 
-      - uses: aws-actions/configure-aws-credentials@v4
+      # ---------------------------------------------------
+      # Prepare actual request or isolated framework test.
+      # ---------------------------------------------------
+
+      - name: Prepare planning configuration
+        id: planning
+        run: |
+          set -euo pipefail
+
+          umask 077
+
+          TEST_DIR="$(mktemp -d "$RUNNER_TEMP/vm-plan.XXXXXX")"
+
+          echo "test_dir=$TEST_DIR" >> "$GITHUB_OUTPUT"
+
+          if [ "$REQUEST_SCOPE" = "request" ]; then
+
+            if [ -z "$REQUEST_FILE" ] || [ -z "$REQUEST_ID" ]; then
+              echo "::error::Missing request configuration"
+              exit 1
+            fi
+
+            if [ ! -f "$GITHUB_WORKSPACE/$REQUEST_FILE" ]; then
+              echo "::error::Request file not found"
+              exit 1
+            fi
+
+            echo "request_id=$REQUEST_ID" >> "$GITHUB_OUTPUT"
+
+            echo "request_file=$GITHUB_WORKSPACE/$REQUEST_FILE" \
+              >> "$GITHUB_OUTPUT"
+
+            echo "mode=request" >> "$GITHUB_OUTPUT"
+
+            echo "Using actual request: $REQUEST_ID"
+
+          else
+
+            TEST_REQUEST_ID="FP-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+            python3 - "$TEST_REQUEST_ID" "$TEST_DIR" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          request_id = sys.argv[1]
+          directory = Path(sys.argv[2])
+
+          request = {
+              "request_id": request_id,
+              "target": "aws-ec2",
+              "vm_name": "framework-plan-test",
+              "requester": "framework-validation",
+              "environment": "dev",
+              "instance_type": "t3.micro",
+              "os": "amazon-linux-2023",
+              "root_volume_gb": 20,
+              "justification": "Read-only framework plan validation",
+              "app_profile": "none"
+          }
+
+          (directory / "request.json").write_text(
+              json.dumps(request, indent=2),
+              encoding="utf-8"
+          )
+          PY
+
+            echo "request_id=$TEST_REQUEST_ID" >> "$GITHUB_OUTPUT"
+
+            echo "request_file=$TEST_DIR/request.json" \
+              >> "$GITHUB_OUTPUT"
+
+            echo "mode=framework" >> "$GITHUB_OUTPUT"
+
+            echo "Using isolated framework test: $TEST_REQUEST_ID"
+
+          fi
+
+      - name: Configure read-only AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
-          role-session-name: gha-plan-${{ needs.validate.outputs.request_id }}-${{ github.run_id }}
+          role-session-name: gha-plan-${{ github.run_id }}-${{ github.run_attempt }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - uses: ./.github/actions/terraform-init
+      - name: Initialize Terraform state
+        uses: ./.github/actions/terraform-init
         with:
-          request-id: ${{ needs.validate.outputs.request_id }}
+          request-id: ${{ steps.planning.outputs.request_id }}
           bucket: ${{ vars.STATE_BUCKET }}
           region: ${{ vars.AWS_REGION }}
 
-      # -lock=false: a plan never changes state, and the plan role is read-only.
+      # ---------------------------------------------------
+      # Execute a real Terraform plan.
+      # No Terraform apply or destroy is executed.
+      # ---------------------------------------------------
+
       - name: terraform plan
+        env:
+          PLAN_REQUEST_FILE: ${{ steps.planning.outputs.request_file }}
+          PLAN_MODE: ${{ steps.planning.outputs.mode }}
         run: |
-          terraform -chdir=stacks/aws-ec2-vm plan -input=false -no-color -lock=false \
-            -var-file="$GITHUB_WORKSPACE/$REQUEST_FILE" \
-            -var "aws_region=${{ vars.AWS_REGION }}" \
-            -var "source_repo=$GITHUB_REPOSITORY" \
-            -var "source_pr=$PR_NUMBER" \
-            -var "source_commit=pending-merge" \
+          set -euo pipefail
+
+          echo "Planning mode: $PLAN_MODE"
+
+          terraform -chdir=stacks/aws-ec2-vm plan \
+            -input=false \
+            -no-color \
+            -lock=false \
+            -var-file="$PLAN_REQUEST_FILE" \
+            -var="aws_region=$AWS_REGION_NAME" \
+            -var="source_repo=$GITHUB_REPOSITORY" \
+            -var="source_pr=$PR_NUMBER" \
+            -var="source_commit=pending-merge" \
             -out=tfplan 2>&1 | tee plan.log
-          terraform -chdir=stacks/aws-ec2-vm show -no-color tfplan > plan.txt
+
+          terraform -chdir=stacks/aws-ec2-vm show \
+            -no-color tfplan > plan.txt
+
+          echo "Terraform plan completed successfully."
+
+      # ---------------------------------------------------
+      # Generate approval fingerprints.
+      # Framework tests must pass.
+      # Request fingerprints remain in observation mode.
+      # ---------------------------------------------------
+
+      - name: Generate approval fingerprints
+        id: fingerprint
+        continue-on-error: ${{ steps.planning.outputs.mode == 'request' }}
+        env:
+          TEST_DIR: ${{ steps.planning.outputs.test_dir }}
+          PLAN_REQUEST_FILE: ${{ steps.planning.outputs.request_file }}
+          PLAN_REQUEST_ID: ${{ steps.planning.outputs.request_id }}
+          PLAN_MODE: ${{ steps.planning.outputs.mode }}
+        run: |
+          set -euo pipefail
+
+          umask 077
+
+          PLAN_JSON="$TEST_DIR/terraform-plan.json"
+
+          trap 'rm -f -- "$PLAN_JSON"' EXIT
+
+          terraform -chdir=stacks/aws-ec2-vm show \
+            -json tfplan > "$PLAN_JSON"
+
+          python3 scripts/plan_fingerprint.py \
+            --request-file "$PLAN_REQUEST_FILE" \
+            --plan-file "$PLAN_JSON" \
+            --source-commit pending-merge \
+            --output "$TEST_DIR/plan-fingerprint.json"
+
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          directory = Path(os.environ["TEST_DIR"])
+
+          fingerprint = json.loads(
+              (directory / "plan-fingerprint.json").read_text()
+          )
+
+          if fingerprint["request_id"] != os.environ["PLAN_REQUEST_ID"]:
+              raise ValueError("Request ID mismatch")
+
+          for field in ("request_sha256", "plan_sha256"):
+              if not re.fullmatch(r"[0-9a-f]{64}", fingerprint[field]):
+                  raise ValueError(f"Invalid fingerprint: {field}")
+
+          if os.environ["PLAN_MODE"] == "framework":
+              print("Framework test fingerprint: PASS")
+              print("No deployment approval evidence will be published.")
+          else:
+              evidence = {
+                  **fingerprint,
+                  "evidence_version": "1",
+                  "scope": "request",
+                  "repository": os.environ["GITHUB_REPOSITORY"],
+                  "workflow": "request-plan",
+                  "run_id": os.environ["GITHUB_RUN_ID"],
+                  "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+                  "pr_number": os.environ["PR_NUMBER"],
+                  "head_sha": os.environ["PR_HEAD_SHA"],
+                  "base_sha": os.environ["PR_BASE_SHA"],
+                  "checkout_sha": os.environ["GITHUB_SHA"],
+                  "request_file": os.environ["REQUEST_FILE"],
+              }
+
+              (directory / "approval-evidence.json").write_text(
+                  json.dumps(evidence, indent=2) + "\n",
+                  encoding="utf-8"
+              )
+
+              print("Request approval evidence generated.")
+          PY
+
+      # ---------------------------------------------------
+      # Retain approval evidence artifacts for auditing.
+      # ---------------------------------------------------
+
+      - name: Publish approval fingerprint evidence
+        id: publish_fingerprint
+        if: steps.planning.outputs.mode == 'request' && steps.fingerprint.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: approval-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.planning.outputs.test_dir }}/approval-evidence.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Publish machine-readable approval evidence
+        id: publish_api_evidence
+        if: steps.planning.outputs.mode == 'request' && steps.fingerprint.outcome == 'success'
+        env:
+          TEST_DIR: ${{ steps.planning.outputs.test_dir }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          directory = Path(os.environ["TEST_DIR"])
+
+          evidence = json.loads(
+              (directory / "approval-evidence.json").read_text()
+          )
+
+          payload = {
+              "name": "vm-approval-evidence",
+              "head_sha": os.environ["PR_HEAD_SHA"],
+              "status": "completed",
+              "conclusion": "success",
+              "external_id": (
+                  os.environ["GITHUB_RUN_ID"]
+                  + ":"
+                  + os.environ["GITHUB_RUN_ATTEMPT"]
+              ),
+              "details_url": (
+                  os.environ["GITHUB_SERVER_URL"]
+                  + "/"
+                  + os.environ["GITHUB_REPOSITORY"]
+                  + "/actions/runs/"
+                  + os.environ["GITHUB_RUN_ID"]
+              ),
+              "output": {
+                  "title": "VM approval fingerprint evidence",
+                  "summary": json.dumps(
+                      evidence,
+                      sort_keys=True,
+                      separators=(",", ":")
+                  )
+              }
+          }
+
+          (directory / "check-payload.json").write_text(
+              json.dumps(payload),
+              encoding="utf-8"
+          )
+          PY
+
+          gh api \
+            --method POST \
+            "repos/$GITHUB_REPOSITORY/check-runs" \
+            --input "$TEST_DIR/check-payload.json" \
+            --jq '{id: .id, name: .name, status: .status}'
+
+          echo "Approval evidence published successfully."
+      # ---------------------------------------------------
+      # Framework-specific test summary.
+      # ---------------------------------------------------
+
+      - name: Report framework plan result
+        if: steps.planning.outputs.mode == 'framework'
+        run: |
+          {
+            echo "## Framework Terraform plan"
+            echo
+            echo "- Planning mode: isolated framework validation"
+            echo "- Terraform plan: successful"
+            echo "- Fingerprint validation: successful"
+            echo "- Deployment authorization: not applicable"
+            echo "- Infrastructure creation: none"
+            echo
+            echo '```text'
+            head -c 50000 plan.txt
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Framework Terraform plan: PASS"
+
+      # ---------------------------------------------------
+      # Request fingerprint summary.
+      # ---------------------------------------------------
+
+      - name: Report request fingerprint status
+        if: always() && steps.planning.outputs.mode == 'request'
+        env:
+          FINGERPRINT_STATUS: ${{ steps.fingerprint.outcome }}
+          PUBLISH_STATUS: ${{ steps.publish_fingerprint.outcome }}
+          TEST_DIR: ${{ steps.planning.outputs.test_dir }}
+        run: |
+          set -euo pipefail
+
+          {
+            echo "## Request approval fingerprint"
+            echo
+            echo "- Mode: observation"
+            echo "- Fingerprint generation: $FINGERPRINT_STATUS"
+            echo "- Evidence publication: $PUBLISH_STATUS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$FINGERPRINT_STATUS" != "success" ]; then
+            echo "::warning::Approval fingerprint unavailable."
+            exit 0
+          fi
+
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          evidence_file = (
+              Path(os.environ["TEST_DIR"])
+              / "approval-evidence.json"
+          )
+
+          evidence = json.loads(
+              evidence_file.read_text(encoding="utf-8")
+          )
+
+          with open(
+              os.environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8"
+          ) as summary:
+
+              summary.write(
+                  "\n### Approval evidence\n\n"
+              )
+
+              summary.write("```json\n")
+
+              summary.write(
+                  json.dumps(evidence, indent=2)
+              )
+
+              summary.write("\n```\n")
+
+          print("Approval evidence summary generated.")
+          PY
+
+      # ---------------------------------------------------
+      # Existing PR reporting.
+      # ---------------------------------------------------
 
       - name: Post the plan on the PR
+        if: steps.planning.outputs.mode == 'request'
         run: |
-          python3 scripts/build_comment.py plan --request-file "$REQUEST_FILE" --plan-file plan.txt > comment.md
-          bash scripts/post_comment.sh "$PR_NUMBER" plan comment.md
+          python3 scripts/build_comment.py plan \
+            --request-file "$REQUEST_FILE" \
+            --plan-file plan.txt > comment.md
+
+          bash scripts/post_comment.sh \
+            "$PR_NUMBER" plan comment.md
 
       - name: Post the failure on the PR
-        if: failure()
+        if: failure() && env.REQUEST_SCOPE == 'request'
         run: |
-          python3 scripts/build_comment.py problem --title "Plan failed" --text-file plan.log > comment.md
-          bash scripts/post_comment.sh "$PR_NUMBER" plan comment.md
+          if [ ! -s plan.log ]; then
+            echo "Planning failed before Terraform completed. See workflow logs." > plan.log
+          fi
+
+          python3 scripts/build_comment.py problem \
+            --title "Plan failed" \
+            --text-file plan.log > comment.md
+
+          bash scripts/post_comment.sh \
+            "$PR_NUMBER" plan comment.md
+
+      # ---------------------------------------------------
+      # Cleanup temporary files.
+      # ---------------------------------------------------
+
+      - name: Cleanup temporary planning files
+        if: always()
+        env:
+          TEST_DIR: ${{ steps.planning.outputs.test_dir }}
+        run: |
+          if [[ -n "$TEST_DIR" && "$TEST_DIR" == "$RUNNER_TEMP"/vm-plan.* ]]; then
+            rm -rf -- "$TEST_DIR"
+          fi
+
+          rm -f -- stacks/aws-ec2-vm/tfplan
