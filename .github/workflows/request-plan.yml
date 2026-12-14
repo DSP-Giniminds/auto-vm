@@ -444,6 +444,26 @@ jobs:
               )
 
               print("Request approval evidence generated.")
+              import hashlib
+
+              canonical = json.dumps(
+                  evidence,
+                  sort_keys=True,
+                  separators=(",", ":")
+              )
+
+              digest = hashlib.sha256(
+                  canonical.encode("utf-8")
+              ).hexdigest()
+
+              with open(
+                  os.environ["GITHUB_OUTPUT"],
+                  "a",
+                  encoding="utf-8"
+              ) as output:
+                  output.write(
+                      f"evidence_digest={digest}\n"
+                  )
           PY
 
       # ---------------------------------------------------
