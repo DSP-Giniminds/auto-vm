@@ -125,6 +125,7 @@ jobs:
         env:
           REQUEST_ID: ${{ needs.prepare.outputs.request_id }}
           PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
