@@ -4,8 +4,10 @@ name: request-apply
 #   push to main       a request PR was merged (the Git-native front door)
 #   workflow_dispatch  any other front door (for example ServiceNow) names the
 #                      request file and, optionally, the PR to report back to
-# Nothing is created until the "apply" job is approved in the aws-apply
-# environment, and it applies the exact plan made before the approval.
+# The apply job runs in the aws-apply environment. That environment has no
+# required reviewers: the approval happens earlier, in ServiceNow, and only then
+# does the bot merge the request PR. The AWS apply role trusts this environment
+# name, so keep "environment: aws-apply" on the apply job.
 on:
   push:
     branches: [main]
@@ -82,7 +84,6 @@ jobs:
     permissions:
       id-token: write
       contents: read
-      checks: write
     env:
       REQUEST_FILE: ${{ needs.prepare.outputs.request_file }}
     steps:
@@ -117,143 +118,6 @@ jobs:
           terraform -chdir=stacks/aws-ec2-vm show -no-color tfplan > plan.txt
           head -c 60000 plan.txt >> "$GITHUB_STEP_SUMMARY"
 
-      # Generate post-merge approval fingerprints.
-      # Observation mode: existing deployment behavior is preserved.
-      - name: Generate post-merge approval fingerprints
-        id: fingerprint
-        continue-on-error: true
-        env:
-          REQUEST_ID: ${{ needs.prepare.outputs.request_id }}
-          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-
-          umask 077
-
-          TEST_DIR="$(mktemp -d "$RUNNER_TEMP/apply-fingerprint.XXXXXX")"
-
-          echo "test_dir=$TEST_DIR" >> "$GITHUB_OUTPUT"
-
-          PLAN_JSON="$TEST_DIR/terraform-plan.json"
-
-          trap 'rm -f -- "$PLAN_JSON"' EXIT
-
-          terraform -chdir=stacks/aws-ec2-vm show \
-            -json tfplan > "$PLAN_JSON"
-
-          python3 scripts/plan_fingerprint.py \
-            --request-file "$GITHUB_WORKSPACE/$REQUEST_FILE" \
-            --plan-file "$PLAN_JSON" \
-            --source-commit "$GITHUB_SHA" \
-            --output "$TEST_DIR/plan-fingerprint.json"
-
-          python3 - "$TEST_DIR" <<'PY'
-          import hashlib
-          import json
-          import os
-          import re
-          import sys
-          from pathlib import Path
-
-          directory = Path(sys.argv[1])
-
-          fingerprint = json.loads(
-              (directory / "plan-fingerprint.json").read_text()
-          )
-
-          if fingerprint["request_id"] != os.environ["REQUEST_ID"]:
-              raise ValueError("Request ID mismatch")
-
-          for field in ("request_sha256", "plan_sha256"):
-              if not re.fullmatch(r"[0-9a-f]{64}", fingerprint[field]):
-                  raise ValueError(f"Invalid fingerprint: {field}")
-
-          evidence = {
-              **fingerprint,
-              "evidence_version": "1",
-              "scope": "request",
-              "repository": os.environ["GITHUB_REPOSITORY"],
-              "workflow": "request-apply",
-              "run_id": os.environ["GITHUB_RUN_ID"],
-              "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
-              "pr_number": os.environ["PR_NUMBER"],
-              "checkout_sha": os.environ["GITHUB_SHA"],
-              "request_file": os.environ["REQUEST_FILE"],
-              "event_name": os.environ["GITHUB_EVENT_NAME"],
-          }
-
-          if not all(isinstance(value, str) for value in evidence.values()):
-              raise ValueError("Evidence values must be strings")
-
-          (directory / "apply-evidence.json").write_text(
-              json.dumps(evidence, indent=2) + "\n",
-              encoding="utf-8"
-          )
-
-          canonical = json.dumps(
-              evidence,
-              sort_keys=True,
-              separators=(",", ":"),
-              ensure_ascii=False
-          )
-
-          digest = hashlib.sha256(
-              canonical.encode("utf-8")
-          ).hexdigest()
-
-          with open(
-              os.environ["GITHUB_OUTPUT"],
-              "a",
-              encoding="utf-8"
-          ) as output:
-              output.write(
-                  f"evidence_digest={digest}\n"
-              )
-
-          print("Post-merge approval fingerprint generated successfully.")
-          print(f"Evidence SHA256: {digest}")
-          print("Mode: observation")
-          PY
-
-          gh api \
-            --method POST \
-            "repos/$GITHUB_REPOSITORY/check-runs" \
-            --input "$TEST_DIR/apply-check-payload.json" \
-            --jq '{id: .id, name: .name, status: .status}'
-
-          echo "Post-merge approval evidence published successfully."
-    
-
-      - name: Report post-merge fingerprint status
-        if: always()
-        env:
-          FINGERPRINT_STATUS: ${{ steps.fingerprint.outcome }}
-          PUBLISH_STATUS: ${{ steps.publish_fingerprint.outcome }}
-        run: |
-          {
-            echo "## Post-merge approval fingerprint"
-            echo
-            echo "- Mode: observation"
-            echo "- Fingerprint generation: $FINGERPRINT_STATUS"
-            echo "- Evidence publication: $PUBLISH_STATUS"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          if [ "$FINGERPRINT_STATUS" != "success" ] || \
-             [ "$PUBLISH_STATUS" != "success" ]; then
-            echo "::warning::Post-merge approval evidence unavailable."
-          fi
-
-      - name: Cleanup fingerprint temporary files
-        if: always()
-        env:
-          TEST_DIR: ${{ steps.fingerprint.outputs.test_dir }}
-        run: |
-          if [[ -n "$TEST_DIR" && "$TEST_DIR" == "$RUNNER_TEMP"/apply-fingerprint.* ]]; then
-            rm -rf -- "$TEST_DIR"
-          fi
-
-
       # The saved plan is what the approver releases. Apply uses it unchanged.
       - uses: actions/upload-artifact@v4
         if: always()
@@ -267,8 +131,8 @@ jobs:
   apply:
     needs: [prepare, plan]
     runs-on: ubuntu-latest
-    # Second gate. Configure required reviewers on this environment and limit its
-    # deployment branches to main. Its approval record is part of the audit trail.
+    # Needed for AWS access: the apply role trusts this environment name.
+    # Limit its deployment branches to main.
     environment: aws-apply
     permissions:
       id-token: write
