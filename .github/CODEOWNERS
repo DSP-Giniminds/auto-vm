@@ -6,8 +6,8 @@
 
 # Everything that defines HOW VMs are built or approved: the platform owner(s).
 # Keeping these separate stops an approver from changing the rules in a request PR.
-/modules/                       @SubramanyaGiniminds @Varsha12-sapare
-/stacks/                        @SubramanyaGiniminds @Varsha12-sapare
-/bootstrap/                     @SubramanyaGiniminds @Varsha12-sapare
-/scripts/                       @SubramanyaGiniminds @Varsha12-sapare
-/.github/                       @SubramanyaGiniminds @Varsha12-sapare
+/modules/                       @SubramanyaGiniminds @Varsha12-sapare @dsp-srnow-approver
+/stacks/                        @SubramanyaGiniminds @Varsha12-sapare @dsp-srnow-approver
+/bootstrap/                     @SubramanyaGiniminds @Varsha12-sapare @dsp-srnow-approver
+/scripts/                       @SubramanyaGiniminds @Varsha12-sapare @dsp-srnow-approver
+/.github/                       @SubramanyaGiniminds @Varsha12-sapare @dsp-srnow-approver
