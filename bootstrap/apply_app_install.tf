@@ -56,7 +56,8 @@ data "aws_iam_policy_document" "apply_app_install" {
   statement {
     sid       = "SsmOwnSessions"
     actions   = ["ssm:TerminateSession", "ssm:ResumeSession"]
-    resources = ["arn:aws:ssm:*:*:session/$${aws:userid}-*"]
+#    resources = ["arn:aws:ssm:*:*:session/$${aws:userid}-*"]
+    resources = ["arn:aws:ssm:*:*:session/gha-apply-*"]
   }
 
   statement {
